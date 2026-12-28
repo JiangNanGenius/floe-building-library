@@ -1,0 +1,58 @@
+name: Refresh furniture addresses
+on:
+  schedule:
+    - cron: '23 4 * * *'
+  workflow_dispatch:
+    inputs:
+      full:
+        description: Check every source
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: furniture-address-refresh
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    if: github.repository == 'JiangNanGenius/floe-building-library' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Check catalog and route policy
+        run: python3 -B test_refresh.py
+      - name: Read and check bounded upstream responses
+        env:
+          FULL: ${{ inputs.full }}
+        run: |
+          args=()
+          if [[ "$FULL" == true ]]; then args+=(--full); fi
+          python3 -B refresh.py --out out "${args[@]}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() && hashFiles('out/checks.json') != '' }}
+        with:
+          name: furniture-addresses
+          path: |
+            out/routes.json
+            out/checks.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: Publish changed paths only after verification
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cmp -s routes.json out/routes.json && exit 0
+          test "$(wc -c < out/routes.json)" -le 256000
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          gh api --method PUT "repos/$GITHUB_REPOSITORY/contents/routes.json" \
+            -f message='Refresh verified furniture addresses' \
+            -f sha="$(git hash-object routes.json)" \
+            -f content="$(base64 -w 0 out/routes.json)" --silent
